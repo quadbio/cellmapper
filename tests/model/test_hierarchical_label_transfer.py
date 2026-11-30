@@ -72,3 +72,20 @@ def test_order_of_the_hierarchy_does_not_matter(monkeypatch):
 def test_invalid_hierarchies(monkeypatch, children, includes, match):
     with pytest.raises(ValueError, match=match):
         mapper(monkeypatch).map_obs_hierarchical("region", children, includes)
+
+
+def test_reference_without_labels_and_postfixes_for_evaluation():
+    """A reference column without labels gives missing calls; the postfixes are set as by map_obs."""
+    rng = np.random.default_rng(0)
+    reference = ad.AnnData(
+        obs=pd.DataFrame({"region": pd.Categorical([np.nan] * 40)}, index=[f"r{i}" for i in range(40)])
+    )
+    reference.obsm["X_pca"] = rng.normal(size=(40, 3))
+    query = ad.AnnData(obs=pd.DataFrame(index=[f"q{i}" for i in range(10)]))
+    query.obsm["X_pca"] = rng.normal(size=(10, 3))
+    cmap = CellMapper(query=query, reference=reference)
+    cmap.compute_neighbors(n_neighbors=5, use_rep="X_pca", knn_method="sklearn")
+    cmap.compute_mapping_matrix(kernel_method="gauss")
+    cmap.map_obs_hierarchical("region", CHILDREN, INCLUDES, prediction_postfix="_hier")
+    assert cmap.query.obs["region_hier"].isna().all() and (cmap.query.obs["region_conf"] == 0).all()
+    assert (cmap.prediction_postfix, cmap.confidence_postfix) == ("_hier", "_conf")

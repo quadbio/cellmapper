@@ -897,6 +897,7 @@ class CellMapper(EvaluationMixin, EmbeddingMixin):
         confidence = scores[np.arange(len(call)), call]
         pred = pd.Categorical.from_codes(call, categories=nodes)
         pred[scores[:, 0] == 0] = np.nan  # no labelled neighbour weight
+        self.prediction_postfix, self.confidence_postfix = prediction_postfix, confidence_postfix
         pred_key, conf_key = f"{key}{prediction_postfix}", f"{key}{confidence_postfix}"
         self.query.obs[pred_key] = pd.Series(pred, index=self.query.obs_names)
         self.query.obs[conf_key] = pd.Series(confidence, index=self.query.obs_names)
@@ -912,10 +913,12 @@ class CellMapper(EvaluationMixin, EmbeddingMixin):
         """Each query cell's vote share per label of ``reference.obs[key]``, and the labels.
 
         Reference cells without a label (missing or empty), or with one outside ``subset_categories``, don't vote:
-        their one-hot rows are all zero. Needs at least one labelled reference cell.
+        their one-hot rows are all zero. Without any labelled reference cell, there are no labels and no votes.
         """
         reference_data = self.reference.obs[key]
         missing = reference_data.isna() | (reference_data.astype(str) == "")
+        if subset_categories is None and missing.all():
+            return csr_matrix((self.query.n_obs, 0), dtype=np.float32), np.array([], dtype=object)
         onehot = OneHotEncoder(dtype=np.float32, handle_unknown="ignore")
         if subset_categories is not None:
             onehot.fit(pd.DataFrame({key: pd.Categorical(subset_categories, categories=subset_categories)}))
