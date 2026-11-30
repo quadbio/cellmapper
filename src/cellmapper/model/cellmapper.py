@@ -1,5 +1,6 @@
 """k-NN based mapping of labels, embeddings, and expression values."""
 
+from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
 import numpy as np
@@ -801,6 +802,132 @@ class CellMapper(EvaluationMixin, EmbeddingMixin):
             self._map_obs_numerical(key, prediction_postfix, t, diffusion_method)
             return None
 
+    @d.dedent
+    def map_obs_hierarchical(
+        self,
+        key: str,
+        children: Mapping[str, Sequence[str]],
+        includes: Mapping[str, Sequence[str]],
+        threshold: float = 0.5,
+        t: int | None = None,
+        diffusion_method: Literal["iterative", "spectral"] = "iterative",
+        prediction_postfix: str = "_pred",
+        confidence_postfix: str = "_conf",
+    ) -> None:
+        """
+        Map a categorical observation whose labels form a tree, at the deepest node the votes support.
+
+        Each query cell is called at the deepest node its neighbours' votes support. A node's score is the vote share (as in :meth:`map_obs`) of all labels it includes; the root, the one node
+        that is no other node's child, includes every label. The walk starts at the root and steps into the
+        highest-scoring child only if that child's score is greater than ``threshold`` times the current node's
+        score, in which votes for the current node's own label count; otherwise it calls the current node. A child
+        with zero score is never entered, and a tie for the highest score stops the walk, so the call does not
+        depend on the order of ``children``. A query cell without labelled neighbour weight gets a missing call
+        with confidence 0.
+
+        Parameters
+        ----------
+        key
+            Categorical key in ``reference.obs`` whose labels the tree's nodes include
+        children
+            Each inner node's children
+        includes
+            For each node but the root, the labels of ``key`` it includes: its own, if it is a label, and those
+            below it. Labels absent from the reference are ignored.
+        threshold
+            Fraction of the current node's score the best child must exceed to be entered. The default, 0.5, is
+            the lowest value at which at most one child can qualify.
+        %(t)s
+        %(diffusion_method)s
+        %(prediction_postfix)s
+        confidence_postfix
+            Postfix of the key in ``query.obs`` for the called node's score
+
+        Returns
+        -------
+        None
+
+        Notes
+        -----
+        Updates ``query.obs`` with ``{key}{prediction_postfix}``, the called node (categorical over all nodes), and
+        ``{key}{confidence_postfix}``, its score: the share of the cell's vote behind the call.
+        """
+        parents = [c for kids in children.values() for c in kids]
+        if len(parents) != len(set(parents)):
+            raise ValueError("Each node must have at most one parent in `children`.")
+        roots = set(children) - set(parents)
+        if len(roots) != 1:
+            raise ValueError(f"`children` must have exactly one root, found {sorted(roots)}.")
+        root = roots.pop()
+        nodes = [root, *sorted(set(parents))]
+        if missing := sorted(set(nodes[1:]) - set(includes)):
+            raise ValueError(f"`includes` lacks the nodes {missing}.")
+        if threshold < 0:
+            raise ValueError(f"`threshold` must be non-negative, got {threshold}.")
+
+        ytab, labels = self._vote_shares(key, t, diffusion_method)
+        # node scores: the root takes every label, every other node the labels it includes
+        column = {label: i for i, label in enumerate(labels)}
+        rows, cols = [], []
+        for j, node in enumerate(nodes):
+            members = column.values() if node == root else [column[x] for x in includes[node] if x in column]
+            rows += list(members)
+            cols += [j] * len(members)
+        inclusion = csr_matrix((np.ones(len(rows), dtype=np.float32), (rows, cols)), shape=(len(labels), len(nodes)))
+        scores = np.asarray((ytab @ inclusion).todense() if issparse(ytab) else ytab @ inclusion.toarray())
+
+        index = {node: j for j, node in enumerate(nodes)}
+        kids = {index[node]: np.array([index[c] for c in cs]) for node, cs in children.items() if cs}
+        call = np.zeros(scores.shape[0], dtype=int)  # the root
+        walking = np.ones(scores.shape[0], dtype=bool)
+        while walking.any():
+            for node in np.unique(call[walking]):
+                cells = np.flatnonzero(walking & (call == node))
+                if node not in kids:
+                    walking[cells] = False
+                    continue
+                child = scores[np.ix_(cells, kids[node])]
+                best = child.max(axis=1)
+                step = (
+                    (best > 0) & (best > threshold * scores[cells, node]) & ((child == best[:, None]).sum(axis=1) == 1)
+                )
+                call[cells[step]] = kids[node][child[step].argmax(axis=1)]
+                walking[cells[~step]] = False
+
+        confidence = scores[np.arange(len(call)), call]
+        pred = pd.Categorical.from_codes(call, categories=nodes)
+        pred[scores[:, 0] == 0] = np.nan  # no labelled neighbour weight
+        self.prediction_postfix, self.confidence_postfix = prediction_postfix, confidence_postfix
+        pred_key, conf_key = f"{key}{prediction_postfix}", f"{key}{confidence_postfix}"
+        self.query.obs[pred_key] = pd.Series(pred, index=self.query.obs_names)
+        self.query.obs[conf_key] = pd.Series(confidence, index=self.query.obs_names)
+        logger.info("Hierarchical calls for '%s' stored in query.obs['%s'].", key, pred_key)
+
+    def _vote_shares(
+        self,
+        key: str,
+        t: int | None,
+        diffusion_method: Literal["iterative", "spectral"],
+        subset_categories: None | list[str] = None,
+    ):
+        """Each query cell's vote share per label of ``reference.obs[key]``, and the labels.
+
+        Reference cells without a label (missing or empty), or with one outside ``subset_categories``, don't vote:
+        their one-hot rows are all zero. Without any labelled reference cell, there are no labels and no votes.
+        """
+        reference_data = self.reference.obs[key]
+        missing = reference_data.isna() | (reference_data.astype(str) == "")
+        if subset_categories is None and missing.all():
+            return csr_matrix((self.query.n_obs, 0), dtype=np.float32), np.array([], dtype=object)
+        onehot = OneHotEncoder(dtype=np.float32, handle_unknown="ignore")
+        if subset_categories is not None:
+            onehot.fit(pd.DataFrame({key: pd.Categorical(subset_categories, categories=subset_categories)}))
+        else:
+            onehot.fit(reference_data[~missing].to_frame())
+        xtab = csr_matrix(onehot.transform(reference_data.where(~missing).to_frame()))
+        ytab = self.mapping_operator.apply(xtab, t=t, diffusion_method=diffusion_method)  # n_query x n_labels
+        return ytab, np.asarray(onehot.categories_[0])
+
     def _map_obs_categorical(
         self,
         key: str,
@@ -819,8 +946,6 @@ class CellMapper(EvaluationMixin, EmbeddingMixin):
         # Get the reference data
         reference_data = self.reference.obs[key]
 
-        # Reference cells without a label (missing or empty), or with one outside subset_categories, don't vote:
-        # their one-hot rows are all zero
         missing = reference_data.isna() | (reference_data.astype(str) == "")
         pred_key, conf_key = f"{key}{prediction_postfix}", f"{key}{confidence_postfix}"
         if subset_categories is None and missing.all():
@@ -828,25 +953,10 @@ class CellMapper(EvaluationMixin, EmbeddingMixin):
             self.query.obs[pred_key] = pd.Series(np.nan, index=self.query.obs_names, dtype=reference_data.dtype)
             self.query.obs[conf_key] = 0.0
             return pd.DataFrame(index=self.query.obs_names) if return_probabilities else None
-        onehot = OneHotEncoder(dtype=np.float32, handle_unknown="ignore")
-        if subset_categories is not None:
-            onehot.fit(pd.DataFrame({key: pd.Categorical(subset_categories, categories=subset_categories)}))
-        else:
-            onehot.fit(reference_data[~missing].to_frame())
-        xtab = onehot.transform(reference_data.where(~missing).to_frame())
-
-        # Ensure CSR format for mapping operator
-        if not isinstance(xtab, csr_matrix):
-            xtab = csr_matrix(xtab)
-
-        # Apply the mapping
-        ytab = self.mapping_operator.apply(
-            xtab, t=t, diffusion_method=diffusion_method
-        )  # shape = (n_query_cells x n_categories)
+        ytab, categories_arr = self._vote_shares(key, t, diffusion_method, subset_categories)
 
         # Determine predicted label indices robustly for sparse/dense
         idx = np.asarray(ytab.argmax(axis=1)).ravel()
-        categories_arr = np.asarray(onehot.categories_[0])
 
         pred = pd.Series(
             data=categories_arr[idx],
