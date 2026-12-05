@@ -53,7 +53,7 @@ class TestKernel:
         assert isinstance(backend, _FaissCpuBackend)
 
     @pytest.mark.parametrize("only_yx", [False, True])
-    @pytest.mark.parametrize("metric", ["euclidean", "cosine"])
+    @pytest.mark.parametrize("metric", ["euclidean", "l2", "cosine"])
     def test_kernel_sklearn_vs_faiss(self, only_yx, metric):
         """FAISS CPU backend should match sklearn distances and connectivities."""
         pytest.importorskip("faiss")
