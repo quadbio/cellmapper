@@ -43,6 +43,21 @@ def test_automatic_embedding_preserves_reference(method, key):
     assert not np.array_equal(reference.obsm[key], sentinel)
 
 
+def test_map_default_embedding_leaves_reference_keys_absent():
+    rng = np.random.default_rng(5)
+    reference = AnnData(rng.normal(size=(9, 5)))
+    query = AnnData(rng.normal(size=(8, 5)))
+    reference.obs["value"] = np.arange(reference.n_obs, dtype=float)
+    mapper = CellMapper(query, reference)
+
+    mapper.map(n_neighbors=3, obs_keys="value", kernel_method="equal")
+
+    assert "X_cca" not in reference.obsm
+    assert "X_cca_params" not in reference.uns
+    assert "X_cca" in query.obsm
+    assert np.isfinite(query.obs["value_pred"]).all()
+
+
 class TestQueryToReferenceMapping:
     """Tests for query-to-reference mapping functionality in CellMapper."""
 
