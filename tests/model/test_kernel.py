@@ -53,8 +53,9 @@ class TestKernel:
         assert isinstance(backend, _FaissCpuBackend)
 
     @pytest.mark.parametrize("only_yx", [False, True])
-    def test_kernel_sklearn_vs_faiss(self, only_yx):
-        """FAISS CPU backend should match sklearn Euclidean distances and connectivities."""
+    @pytest.mark.parametrize("metric", ["euclidean", "cosine"])
+    def test_kernel_sklearn_vs_faiss(self, only_yx, metric):
+        """FAISS CPU backend should match sklearn distances and connectivities."""
         pytest.importorskip("faiss")
         rng = np.random.default_rng(0)
         x = rng.normal(size=(20, 4))
@@ -62,10 +63,14 @@ class TestKernel:
         n_neighbors = 5
 
         neigh_skl = Kernel(x, y)
-        neigh_skl.compute_neighbors(n_neighbors=n_neighbors, knn_method="sklearn", only_yx=only_yx)
+        neigh_skl.compute_neighbors(
+            n_neighbors=n_neighbors, knn_method="sklearn", only_yx=only_yx, knn_dist_metric=metric
+        )
 
         neigh_faiss = Kernel(x, y)
-        neigh_faiss.compute_neighbors(n_neighbors=n_neighbors, knn_method="faiss-cpu", only_yx=only_yx)
+        neigh_faiss.compute_neighbors(
+            n_neighbors=n_neighbors, knn_method="faiss-cpu", only_yx=only_yx, knn_dist_metric=metric
+        )
 
         attrs = ("yx",) if only_yx else ("xx", "yy", "xy", "yx")
         for attr in attrs:
@@ -89,11 +94,36 @@ class TestKernel:
             np.array([[0, 1, 2]], dtype=np.int64),
         )
         backend._index = fake_index
+        backend._metric = "euclidean"
 
         distances, indices = backend.query(np.zeros((1, 2), dtype=np.float32), k=3)
         assert distances.dtype == np.float32
         assert np.allclose(distances, np.array([[0.0, 2.0, 3.0]], dtype=np.float32))
         assert np.array_equal(indices, np.array([[0, 1, 2]], dtype=np.int64))
+
+    @pytest.mark.parametrize("backend_cls", [_FaissCpuBackend, _FaissGpuBackend])
+    def test_faiss_rejects_unsupported_metric(self, backend_cls):
+        with pytest.raises(ValueError, match="Unsupported FAISS distance metric 'hamming'"):
+            backend_cls(n_neighbors=1, metric="hamming")
+
+    def test_faiss_gpu_cosine_configuration(self, mocker):
+        faiss = pytest.importorskip("faiss")
+        mocker.patch("cellmapper.model._knn_backend.check_deps")
+        mocker.patch.object(faiss, "StandardGpuResources", create=True)
+        clone = mocker.patch.object(faiss, "index_cpu_to_gpu", create=True, side_effect=lambda _, __, index: index)
+        backend = _FaissGpuBackend(n_neighbors=1, metric="cosine")
+        points = np.array([[1.0, 1.0]], dtype=np.float32)
+        reference = np.array([[1.0, 0.0], [10.0, 10.0]], dtype=np.float32)
+
+        backend.fit(reference)
+        distances, indices = backend.query(points, k=1)
+
+        clone.assert_called_once()
+        assert clone.call_args.args[2].metric_type == faiss.METRIC_INNER_PRODUCT
+        np.testing.assert_array_equal(indices, [[1]])
+        np.testing.assert_allclose(distances, [[0.0]], atol=1e-6)
+        np.testing.assert_array_equal(points, [[1.0, 1.0]])
+        np.testing.assert_array_equal(reference, [[1.0, 0.0], [10.0, 10.0]])
 
     def test_kernel_repr(self, small_data):
         x, y = small_data
