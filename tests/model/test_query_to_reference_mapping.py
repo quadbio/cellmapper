@@ -1,6 +1,7 @@
 import numpy as np
 import pandas as pd
 import pytest
+from anndata import AnnData
 from scipy.sparse import issparse
 from scipy.stats import pearsonr
 
@@ -14,6 +15,32 @@ def assert_metrics_close(actual: dict, expected: dict, atol=1e-3):
             assert np.isclose(act, exp, atol=atol), f"{key}: {act} != {exp}"
         else:
             assert act == exp, f"{key}: {act} != {exp}"
+
+
+@pytest.mark.parametrize("method,key", [("fast_cca", "X_cca"), ("joint_pca", "X_pca")])
+def test_automatic_embedding_preserves_reference(method, key):
+    rng = np.random.default_rng(9)
+    reference = AnnData(rng.normal(size=(9, 5)))
+    query = AnnData(rng.normal(size=(8, 5)))
+    reference.obs["value"] = np.arange(reference.n_obs, dtype=float)
+    sentinel = np.zeros((reference.n_obs, 2))
+    reference.obsm[key] = sentinel.copy()
+    reference.uns[f"{key}_params"] = {"sentinel": True}
+    mapper = CellMapper(query, reference)
+
+    mapper.compute_neighbors(n_neighbors=3, n_comps=2, fallback_representation=method)
+    mapper.map(obs_keys="value", kernel_method="equal")
+
+    np.testing.assert_array_equal(reference.obsm[key], sentinel)
+    assert reference.uns[f"{key}_params"] == {"sentinel": True}
+    assert query.obsm[key].shape == (query.n_obs, 2)
+    assert query.uns[f"{key}_params"]["method"] == method
+    assert np.isfinite(query.obs["value_pred"]).all()
+
+    # Explicit embedding calls still write both objects, per their public API.
+    getattr(mapper, f"compute_{method}")(n_comps=2)
+    assert reference.uns[f"{key}_params"]["method"] == method
+    assert not np.array_equal(reference.obsm[key], sentinel)
 
 
 class TestQueryToReferenceMapping:
