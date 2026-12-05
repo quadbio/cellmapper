@@ -47,6 +47,26 @@ def analyze_by_cell_and_gene(
     return cell_correlations, gene_correlations
 
 
+@pytest.mark.parametrize("load_distances", [False, True])
+def test_replacing_neighbors_recomputes_mapping(load_distances):
+    data = sc.AnnData(np.array([[0.0], [1.0], [5.0]]))
+    data.obs["value"] = [1.0, 2.0, 9.0]
+    mapper = CellMapper(data)
+    mapper.map(
+        n_neighbors=2, obs_keys="value", use_rep="X", kernel_method="equal", symmetrize=False, self_edges=False
+    )
+    np.testing.assert_allclose(data.obs["value_pred"], [2.0, 1.0, 2.0])
+
+    if load_distances:
+        data.obsp["distances"] = csr_matrix([[0, 1, 5], [1, 0, 4], [5, 4, 0]], dtype=np.float64)
+        mapper.load_precomputed_distances()
+    else:
+        mapper.compute_neighbors(n_neighbors=3, use_rep="X")
+
+    mapper.map(obs_keys="value", kernel_method="equal", symmetrize=False, self_edges=False)
+    np.testing.assert_allclose(data.obs["value_pred"], [5.5, 5.0, 1.5])
+
+
 class TestUMAPConnectivityValidation:
     """Test UMAP connectivity compatibility between scanpy and CellMapper implementations."""
 
