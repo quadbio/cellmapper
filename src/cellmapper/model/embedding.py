@@ -30,6 +30,11 @@ class EmbeddingMixin:
         PCA embeddings are stored in `.obsm[key_added]` for both objects. Consider using `compute_fast_cca` for
         improved cross-dataset integration.
         """
+        self._set_embedding(*self._compute_joint_pca(n_comps, **kwargs), key_added=key_added)
+
+    def _compute_joint_pca(
+        self, n_comps: int | None, **kwargs
+    ) -> tuple[np.ndarray, np.ndarray, dict[str, str | int | None]]:
         # Concatenate with inner join on genes
         joint = ad.concat(
             [self.reference, self.query], join="inner", label="batch", keys=["reference", "query"], merge="same"
@@ -38,14 +43,10 @@ class EmbeddingMixin:
         # Compute PCA using scanpy
         sc.pp.pca(joint, n_comps=n_comps, **kwargs)
 
-        # assign back to AnnData objects
-        self._set_embedding(
-            X_query=joint.obsm["X_pca"][joint.obs["batch"] == "query"],
-            X_ref=joint.obsm["X_pca"][joint.obs["batch"] == "reference"],
-            key_added=key_added,
-            method="joint_pca",
-            n_comps=n_comps,
-            n_common_genes=joint.n_vars,
+        return (
+            joint.obsm["X_pca"][joint.obs["batch"] == "query"],
+            joint.obsm["X_pca"][joint.obs["batch"] == "reference"],
+            {"method": "joint_pca", "n_comps": n_comps, "n_common_genes": joint.n_vars},
         )
 
     def compute_fast_cca(
@@ -112,6 +113,22 @@ class EmbeddingMixin:
 
         This method is a fast re-implementation of Seurat's CCA approach.
         """
+        embedding = self._compute_fast_cca(
+            n_comps, layer, mask_var, zero_center, scale_with_singular, l2_scale, random_state, implicit
+        )
+        self._set_embedding(*embedding, key_added=key_added)
+
+    def _compute_fast_cca(
+        self,
+        n_comps: int | None = None,
+        layer: str | None = None,
+        mask_var: np.ndarray | str | None = None,
+        zero_center: bool = True,
+        scale_with_singular: bool = False,
+        l2_scale: bool = True,
+        random_state: int = 0,
+        implicit: bool = True,
+    ) -> tuple[np.ndarray, np.ndarray, dict[str, str | int | None]]:
         logger.info(
             "Computing fast CCA between query (%d cells) and reference (%d cells).",
             self.query.n_obs,
@@ -180,53 +197,27 @@ class EmbeddingMixin:
             U /= np.linalg.norm(U, axis=1)[:, None]
             V /= np.linalg.norm(V, axis=1)[:, None]
 
-        # assign back to AnnData objects
-        self._set_embedding(
-            X_query=U,
-            X_ref=V,
-            key_added=key_added,
-            method="fast_cca",
-            n_comps=n_comps,
-            n_common_genes=n_common_genes,
-        )
+        return U, V, {"method": "fast_cca", "n_comps": n_comps, "n_common_genes": n_common_genes}
 
     def _set_embedding(
         self,
         X_query: np.ndarray,
         X_ref: np.ndarray,
+        params: dict[str, str | int | None],
+        *,
         key_added: str,
-        method: str,
-        n_comps: int,
-        n_common_genes: int,
+        store_reference: bool = True,
     ) -> None:
-        """
-        Set the joint embedding in the query and reference AnnData objects.
-
-        Parameters
-        ----------
-        X_query
-            Joint embedding for the query dataset.
-        X_ref
-            Joint embedding for the reference dataset.
-        key_added
-            Key under which to store the joint embedding in `.obsm` of both
-            query and reference AnnData objects.
-        """
+        """Store a computed embedding for the query and optionally the reference."""
         self.query.obsm[key_added] = X_query
-        self.reference.obsm[key_added] = X_ref
-
-        params = {
-            "n_comps": n_comps,
-            "n_common_genes": n_common_genes,
-            "method": method,
-        }
-
-        # Reference dataset gets the same parameters
-        self.reference.uns[f"{key_added}_params"] = params
         self.query.uns[f"{key_added}_params"] = params
+        if store_reference:
+            self.reference.obsm[key_added] = X_ref
+            self.reference.uns[f"{key_added}_params"] = params
 
         logger.info(
-            "Embedding computed with method '%s' stored as '%s' in both reference.obsm and query.obsm. ",
-            method,
+            "Embedding computed with method '%s' stored as '%s' in query.obsm%s.",
+            params["method"],
             key_added,
+            " and reference.obsm" if store_reference else "",
         )

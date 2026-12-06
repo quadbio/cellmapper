@@ -178,6 +178,7 @@ class CellMapper(EvaluationMixin, EmbeddingMixin):
                 )
                 key_added = fallback_kwargs.pop("key_added", "X_pca")
                 sc.tl.pca(self.query, n_comps=n_comps, key_added=key_added, **fallback_kwargs)
+                xrep = yrep = self.query.obsm[key_added]
             else:
                 logger.warning(
                     "No representation provided (`use_rep=None`). Computing a joint representation automatically "
@@ -186,19 +187,18 @@ class CellMapper(EvaluationMixin, EmbeddingMixin):
                 )
                 if fallback_representation == "fast_cca":
                     key_added = fallback_kwargs.pop("key_added", "X_cca")
-                    self.compute_fast_cca(n_comps=n_comps, key_added=key_added, **fallback_kwargs)
+                    embedding = self._compute_fast_cca(n_comps=n_comps, **fallback_kwargs)
                 elif fallback_representation == "joint_pca":
                     key_added = fallback_kwargs.pop("key_added", "X_pca")
-                    self.compute_joint_pca(n_comps=n_comps, key_added=key_added, **fallback_kwargs)
+                    embedding = self._compute_joint_pca(n_comps=n_comps, **fallback_kwargs)
                 else:
                     raise ValueError(
                         f"Unknown fallback_representation: {fallback_representation}. "
                         "Supported options are 'fast_cca' and 'joint_pca'."
                     )
-            use_rep = key_added
-
-        # Extract the representation from the query and reference datasets
-        if use_rep == "X":
+                yrep, xrep, _ = embedding
+                self._set_embedding(*embedding, key_added=key_added, store_reference=False)
+        elif use_rep == "X":
             xrep = self.reference.X
             yrep = self.query.X
         else:
