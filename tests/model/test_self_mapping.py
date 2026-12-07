@@ -52,9 +52,7 @@ def test_replacing_neighbors_recomputes_mapping(load_distances):
     data = sc.AnnData(np.array([[0.0], [1.0], [5.0]]))
     data.obs["value"] = [1.0, 2.0, 9.0]
     mapper = CellMapper(data)
-    mapper.map(
-        n_neighbors=2, obs_keys="value", use_rep="X", kernel_method="equal", symmetrize=False, self_edges=False
-    )
+    mapper.map(n_neighbors=2, obs_keys="value", use_rep="X", kernel_method="equal", symmetrize=False, self_edges=False)
     np.testing.assert_allclose(data.obs["value_pred"], [2.0, 1.0, 2.0])
 
     if load_distances:
