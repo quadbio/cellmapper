@@ -169,8 +169,6 @@ class CellMapper(EvaluationMixin, EmbeddingMixin):
         if fallback_kwargs is None:
             fallback_kwargs = {}
 
-        self.only_yx = only_yx
-
         if use_rep is None:
             if self._is_self_mapping:
                 logger.warning(
@@ -221,11 +219,13 @@ class CellMapper(EvaluationMixin, EmbeddingMixin):
             n_neighbors=n_neighbors,
             knn_method=knn_method,
             knn_dist_metric=knn_dist_metric,
-            only_yx=self.only_yx,
+            only_yx=only_yx,
             random_state=random_state,
             **(neighbors_kwargs or {}),
         )
         self.knn = knn
+        self.only_yx = only_yx
+        self._mapping_operator = None
 
     @d.dedent
     def compute_mapping_matrix(
@@ -656,6 +656,7 @@ class CellMapper(EvaluationMixin, EmbeddingMixin):
 
         # Create a neighbors object using the factory method
         self.knn = Kernel.from_distances(distances_matrix, remove_last_neighbor)
+        self._mapping_operator = None
 
         # Type assertion for mypy - from_distances creates a valid neighbors object with xx
         assert self.knn.xx is not None
