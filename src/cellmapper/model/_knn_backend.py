@@ -51,6 +51,8 @@ class _SklearnBackend(_KNNBackend):
 
 
 class _FaissCpuBackend(_KNNBackend):
+    _dependency = "faiss-cpu"
+
     def __init__(
         self,
         n_neighbors: int,
@@ -58,30 +60,43 @@ class _FaissCpuBackend(_KNNBackend):
         random_state: int = 0,
         **kwargs: Any,
     ):
-        check_deps("faiss-cpu")
+        if metric not in {"euclidean", "l2", "cosine"}:
+            raise ValueError(f"Unsupported FAISS distance metric {metric!r}. Use 'euclidean', 'l2', or 'cosine'.")
+        check_deps(self._dependency)
         import faiss
 
         self.faiss = faiss
+        self._metric = metric
         self._index = None
 
+    def _prepare_vectors(self, data: np.ndarray) -> np.ndarray:
+        vectors = np.array(data, dtype=np.float32, order="C", copy=True)
+        if self._metric == "cosine":
+            self.faiss.normalize_L2(vectors)
+        return vectors
+
+    def _make_index(self, dims: int):
+        if self._metric == "cosine":
+            return self.faiss.IndexFlatIP(dims)
+        return self.faiss.IndexFlatL2(dims)
+
     def fit(self, data: np.ndarray) -> None:
-        dims = data.shape[1]
-        index = self.faiss.IndexFlatL2(dims)
-        # Ensure data is float32 and C-contiguous
-        data_f32 = np.ascontiguousarray(data.astype(np.float32))
-        index.add(data_f32)
+        index = self._make_index(data.shape[1])
+        index.add(self._prepare_vectors(data))
         self._index = index
 
     def query(self, points: np.ndarray, k: int) -> tuple[np.ndarray, np.ndarray]:
-        # Ensure points are float32 and C-contiguous
-        points_f32 = np.ascontiguousarray(points.astype(np.float32))
-        distances, indices = self._index.search(points_f32, k)
+        distances, indices = self._index.search(self._prepare_vectors(points), k)
+        if self._metric == "cosine":
+            return np.clip(1.0 - distances, 0.0, 2.0), indices
         # IndexFlatL2 returns squared L2 distances; clamp tiny negative float32
         # rounding artifacts before taking the square root.
         return np.sqrt(np.maximum(distances, 0.0)), indices
 
 
-class _FaissGpuBackend(_KNNBackend):
+class _FaissGpuBackend(_FaissCpuBackend):
+    _dependency = "faiss-gpu"
+
     def __init__(
         self,
         n_neighbors: int,
@@ -89,29 +104,11 @@ class _FaissGpuBackend(_KNNBackend):
         random_state: int = 0,
         **kwargs: Any,
     ):
-        check_deps("faiss-gpu")
-        import faiss
+        super().__init__(n_neighbors, metric, random_state, **kwargs)
+        self.res = self.faiss.StandardGpuResources()
 
-        self.faiss = faiss
-        self.res = faiss.StandardGpuResources()
-        self._index = None
-
-    def fit(self, data: np.ndarray) -> None:
-        dims = data.shape[1]
-        flat = self.faiss.IndexFlatL2(dims)
-        gpu_index = self.faiss.index_cpu_to_gpu(self.res, 0, flat)
-        # Ensure data is float32 and C-contiguous
-        data_f32 = np.ascontiguousarray(data.astype(np.float32))
-        gpu_index.add(data_f32)
-        self._index = gpu_index
-
-    def query(self, points: np.ndarray, k: int) -> tuple[np.ndarray, np.ndarray]:
-        # Ensure points are float32 and C-contiguous
-        points_f32 = np.ascontiguousarray(points.astype(np.float32))
-        distances, indices = self._index.search(points_f32, k)
-        # IndexFlatL2 returns squared L2 distances; clamp tiny negative float32
-        # rounding artifacts before taking the square root.
-        return np.sqrt(np.maximum(distances, 0.0)), indices
+    def _make_index(self, dims: int):
+        return self.faiss.index_cpu_to_gpu(self.res, 0, super()._make_index(dims))
 
 
 def _batched_query(
