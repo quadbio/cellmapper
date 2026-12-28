@@ -39,15 +39,15 @@ There are two alternative options to install `cellmapper`:
 
 - 🚀 Install the latest release from [PyPI][]:
 
-  ```bash
-  pip install cellmapper
-  ```
+    ```bash
+    pip install cellmapper
+    ```
 
 - 🛠️ Install the latest development version:
 
-  ```bash
-  pip install git+https://github.com/quadbio/cellmapper.git@main
-  ```
+    ```bash
+    pip install git+https://github.com/quadbio/cellmapper.git@main
+    ```
 
 ## 🏁 Getting started
 
