@@ -53,8 +53,9 @@ class TestKernel:
         assert isinstance(backend, _FaissCpuBackend)
 
     @pytest.mark.parametrize("only_yx", [False, True])
-    def test_kernel_sklearn_vs_faiss(self, only_yx):
-        """FAISS CPU backend should match sklearn Euclidean distances and connectivities."""
+    @pytest.mark.parametrize("metric", ["euclidean", "l2", "cosine"])
+    def test_kernel_sklearn_vs_faiss(self, only_yx, metric):
+        """FAISS CPU backend should match sklearn distances and connectivities."""
         pytest.importorskip("faiss")
         rng = np.random.default_rng(0)
         x = rng.normal(size=(20, 4))
@@ -62,10 +63,14 @@ class TestKernel:
         n_neighbors = 5
 
         neigh_skl = Kernel(x, y)
-        neigh_skl.compute_neighbors(n_neighbors=n_neighbors, knn_method="sklearn", only_yx=only_yx)
+        neigh_skl.compute_neighbors(
+            n_neighbors=n_neighbors, knn_method="sklearn", knn_dist_metric=metric, only_yx=only_yx
+        )
 
         neigh_faiss = Kernel(x, y)
-        neigh_faiss.compute_neighbors(n_neighbors=n_neighbors, knn_method="faiss-cpu", only_yx=only_yx)
+        neigh_faiss.compute_neighbors(
+            n_neighbors=n_neighbors, knn_method="faiss-cpu", knn_dist_metric=metric, only_yx=only_yx
+        )
 
         attrs = ("yx",) if only_yx else ("xx", "yy", "xy", "yx")
         for attr in attrs:
@@ -79,10 +84,44 @@ class TestKernel:
                 f"Connectivities ({attr}) differ between sklearn and faiss"
             )
 
+    @pytest.mark.parametrize("method", ["faiss-cpu", "faiss-gpu"])
+    def test_faiss_cosine_matches_sklearn_without_mutating_inputs(self, method, monkeypatch):
+        faiss = pytest.importorskip("faiss")
+        if method == "faiss-gpu":
+            # Exercise the GPU wrapper with a real FAISS CPU index, without requiring CUDA.
+            monkeypatch.setattr(faiss, "StandardGpuResources", object, raising=False)
+            monkeypatch.setattr(faiss, "index_cpu_to_gpu", lambda res, device, index: index, raising=False)
+
+        data = np.array([[8, 0], [2, 1], [-3, 2], [0, 0]], dtype=np.float32)
+        points = np.array([[1, 0.1], [-0.3, 0.7], [-1, -0.2]], dtype=np.float32)
+        original_data, original_points = data.copy(), points.copy()
+        expected = get_backend("sklearn", n_neighbors=4, metric="cosine")
+        backend = get_backend(method, n_neighbors=4, metric="cosine")
+        expected.fit(data)
+        backend.fit(data)
+
+        expected_distances, expected_indices = expected.query(points, k=4)
+        distances, indices = backend.query(points, k=4)
+        np.testing.assert_array_equal(indices, expected_indices)
+        np.testing.assert_allclose(distances, expected_distances, atol=1e-6)
+        assert distances.dtype == np.float32
+        np.testing.assert_array_equal(data, original_data)
+        np.testing.assert_array_equal(points, original_points)
+
+        # Cosine distance to a zero vector is one; neighbor ordering is arbitrary for ties.
+        distances, _ = backend.query(np.zeros((1, 2), dtype=np.float32), k=4)
+        np.testing.assert_allclose(distances, 1.0)
+
+    @pytest.mark.parametrize("method", ["faiss-cpu", "faiss-gpu"])
+    def test_faiss_rejects_unsupported_metric(self, method):
+        with pytest.raises(ValueError, match="Unsupported FAISS metric.*manhattan"):
+            get_backend(method, n_neighbors=3, metric="manhattan")
+
     @pytest.mark.parametrize("backend_cls", [_FaissCpuBackend, _FaissGpuBackend])
     def test_faiss_query_takes_sqrt_and_clamps_negative(self, mocker, backend_cls):
         """Both FAISS backends should take sqrt of squared L2 distances and clamp tiny negative values."""
         backend = object.__new__(backend_cls)
+        backend.metric = "euclidean"
         fake_index = mocker.MagicMock()
         fake_index.search.return_value = (
             np.array([[-1e-7, 4.0, 9.0]], dtype=np.float32),
