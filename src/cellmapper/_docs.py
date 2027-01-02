@@ -89,7 +89,8 @@ use_rep
 
 _knn_dist_metric = """\
 knn_dist_metric
-    Distance metric to use for nearest neighbors. See the knn algorithms documentation for details. """
+    Distance metric to use for nearest neighbors. FAISS CPU and GPU support "euclidean" (alias "l2")
+    and "cosine"; other metrics raise a ValueError. See the knn algorithms documentation for details. """
 
 _subset_categories = """\
 subset_categories
